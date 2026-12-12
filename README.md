@@ -16,6 +16,7 @@ A guild raid planner for **World of Warcraft: Forever**: sign-ups, team building
 - **Role check** on each team: tanks and healers against the target for that raid size, plus the average item level.
 - **Invite a whole team** with one button; the group is converted to a raid automatically.
 - **Import teams** from a text code, for guilds that plan outside the game.
+- **Real attendance**: while a leader is in the raid group, the addon notes who is actually there (every few minutes and on each boss kill), or press **Record attendance**. The Attendance page shows who showed up, who was placed but missing, and each player's rate.
 
 ## Who can change things
 

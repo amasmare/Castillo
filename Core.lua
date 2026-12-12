@@ -9,7 +9,7 @@
 
 Castillo = Castillo or {}
 local C = Castillo
-C.VERSION = "0.5.0"
+C.VERSION = "0.6.0"
 
 local PREFIX = "CASTILLO1"
 local DB
@@ -412,9 +412,10 @@ function C.SendSync()
   if C.IsGM(me) and DB.officerRev > 0 then send("O^" .. DB.officerRev .. "^" .. DB.officerRank) end
   if C.IsOfficer(me) and DB.leaders.rev > 0 then sendLeaders() end
   for _, raid in pairs(DB.raids) do
-    if raid.time > t - 2 * 86400 then
-      if editor then C.SendRaid(raid) end
-      C.SendSignups(raid)
+    -- upcoming raids in full; the last ten days too, so attendance history spreads
+    if raid.time > t - 10 * 86400 then
+      if editor then C.SendRaid(raid); C.SendAttendance(raid) end
+      if raid.time > t - 2 * 86400 then C.SendSignups(raid) end
     end
   end
   if editor then
@@ -546,6 +547,111 @@ local function onMessage(text, sender)
   C.Refresh()
 end
 
+-- attendance -----------------------------------------------------------------
+-- raid.att is the set of players actually seen in the raid group. Leaders record
+-- it (button, every few minutes during the raid, and on each boss kill) and it
+-- only grows, so two leaders recording at once simply add up. raid.attEpoch
+-- changes when a leader resets it, which tells everyone to start over.
+local function groupNames()
+  local names, n = {}, GetNumGroupMembers() or 0
+  if IsInRaid() then
+    for i = 1, n do
+      local name = unitFullName("raid" .. i)
+      if name then names[#names + 1] = name end
+    end
+  else
+    names[1] = C.me
+    for i = 1, n - 1 do
+      local name = unitFullName("party" .. i)
+      if name then names[#names + 1] = name end
+    end
+  end
+  return names
+end
+
+function C.HasAttendance(raid) return raid.att ~= nil and next(raid.att) ~= nil end
+
+-- "P" present, "N" no-show (was in a team), "A" signed absent, nil not involved.
+function C.AttStatus(raid, name)
+  if raid.att and raid.att[name] then return "P" end
+  if C.TeamOf(raid, name) then return "N" end
+  local s = raid.signups[name]
+  if s and s.c == "A" then return "A" end
+  return nil
+end
+
+function C.RecordAttendance(raid)
+  raid.att = raid.att or {}
+  raid.attEpoch = raid.attEpoch or 1
+  local added, total = {}, 0
+  for _, name in ipairs(groupNames()) do
+    total = total + 1
+    if not raid.att[name] then raid.att[name] = true; added[#added + 1] = name end
+  end
+  if #added > 0 then
+    sendPacked(function() return "P^" .. raid.id .. "^" .. raid.attEpoch .. "^" end, added)
+    C.Refresh()
+  end
+  return #added, total
+end
+
+function C.ClearAttendance(raid)
+  raid.att = {}
+  raid.attEpoch = math.max(now(), (raid.attEpoch or 1) + 1)
+  send("P^" .. raid.id .. "^" .. raid.attEpoch .. "^")
+  C.Refresh()
+end
+
+function C.SendAttendance(raid)
+  if not C.HasAttendance(raid) then return end
+  local names = {}
+  for name in pairs(raid.att) do names[#names + 1] = name end
+  sendPacked(function() return "P^" .. raid.id .. "^" .. (raid.attEpoch or 1) .. "^" end, names)
+end
+
+-- The planned raid happening now: started up to 5 hours ago or starting within 30 minutes.
+local function activeRaid()
+  local t, best = now(), nil
+  for _, raid in pairs(DB.raids) do
+    if t > raid.time - 1800 and t < raid.time + 5 * 3600 then
+      if not best or math.abs(raid.time - t) < math.abs(best.time - t) then best = raid end
+    end
+  end
+  return best
+end
+
+-- Runs by itself for leaders who are in the raid group. It needs at least three
+-- of the raid's signed or placed players in the group, so an unrelated run at
+-- the same hour is not recorded by mistake.
+function C.AutoAttendance()
+  if not DB or not C.me or not IsInRaid() or not C.CanEdit(C.me) then return end
+  local raid = activeRaid()
+  if not raid then return end
+  local known = 0
+  for _, name in ipairs(groupNames()) do
+    if raid.signups[name] or C.TeamOf(raid, name) then known = known + 1 end
+  end
+  if known < 3 then return end
+  local first = not C.HasAttendance(raid)
+  local added, total = C.RecordAttendance(raid)
+  if first and added > 0 then
+    print("|cffe3b558Castillo:|r recording attendance for " .. raid.title .. " (" .. total .. " in the raid so far).")
+  end
+end
+
+handlers.P = function(sender, id, epoch, names)
+  epoch = tonumber(epoch)
+  local raid = id and DB.raids[id]
+  if not raid or not epoch or not C.CanEdit(sender) then return end
+  local cur = raid.attEpoch or 1
+  if epoch < cur then return end
+  if epoch > cur or not raid.att then raid.att = (epoch > cur) and {} or (raid.att or {}) end
+  raid.attEpoch = epoch
+  if names and names ~= "" then
+    for name in string.gmatch(names, "[^,]+") do raid.att[name] = true end
+  end
+end
+
 -- invites --------------------------------------------------------------------
 local inviteQueue, inviteStarted, inviteFirst = {}, 0, false
 
@@ -624,6 +730,14 @@ local function initDB()
   wipe(DB.orphans)
 end
 
+-- a boss kill is a good moment to note who is here
+local bossFrame = CreateFrame("Frame")
+if pcall(bossFrame.RegisterEvent, bossFrame, "ENCOUNTER_END") then
+  bossFrame:SetScript("OnEvent", function(_, _, _, _, _, _, success)
+    if success == 1 or success == true then C.AutoAttendance() end
+  end)
+end
+
 local f = CreateFrame("Frame")
 f:RegisterEvent("PLAYER_LOGIN")
 f:RegisterEvent("CHAT_MSG_ADDON")
@@ -642,6 +756,7 @@ f:SetScript("OnEvent", function(_, event, a1, a2, _, a4)
     C.me = unitFullName("player")
     pcall(C_ChatInfo.RegisterAddonMessagePrefix, PREFIX)
     C_Timer.NewTicker(0.25, pump)
+    C_Timer.NewTicker(300, C.AutoAttendance)
     requestRoster()
     C_Timer.After(6, function()
       requestRoster()

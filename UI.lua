@@ -250,6 +250,10 @@ local function playerRow(row)
   hl:SetAllPoints()
   row.tag = text(row, 11, COL.muted)
   row.tag:SetPoint("LEFT", 8, 0)
+  row.att = tex(row, "ARTWORK", COL.good)
+  row.att:SetPoint("TOPLEFT", 0, -2)
+  row.att:SetPoint("BOTTOMLEFT", 0, 2)
+  row.att:SetWidth(3)
   row.name = text(row, 12, COL.text)
   row.icon = row:CreateTexture(nil, "ARTWORK")
   row.icon:SetSize(15, 15)
@@ -280,6 +284,11 @@ local function fillPlayerRow(row, item)
   row.name:SetText(item.name)
   row.name:SetTextColor(classColor(item.name))
   setClassIcon(row.icon, item.name)
+  -- once attendance is recorded: green bar = present, red bar = placed but not there
+  local st = C.HasAttendance(raid) and C.AttStatus(raid, item.name)
+  if st == "P" then row.att:SetColorTexture(COL.good[1], COL.good[2], COL.good[3], 1)
+  elseif st == "N" then row.att:SetColorTexture(0.94, 0.36, 0.36, 1) end
+  row.att:SetShown(st == "P" or st == "N")
   local il = C.Ilvl(item.name)
   row.ilvl:SetText(il and string.format("%.1f", il) or "")
   local edit = C.CanEdit(C.me)
@@ -303,6 +312,14 @@ local function buildRaid(p)
   p.back:SetPoint("TOPLEFT", 0, 0)
   p.edit = button(p, "Edit raid", 80, 22, function() pages.edit.raidId = currentRaid; pages.edit.loaded = false; show("edit") end)
   p.edit:SetPoint("TOPRIGHT", 0, 0)
+  p.record = button(p, "Record attendance", 140, 22, function()
+    local raid = C.db.raids[currentRaid]
+    if not raid then return end
+    local added, total = C.RecordAttendance(raid)
+    print("|cffe3b558Castillo:|r attendance recorded for " .. raid.title .. ": " .. total .. " in your group now, " .. added .. " new.")
+    C.Refresh()
+  end, true)
+  p.record:SetPoint("TOPRIGHT", -88, 0)
   p.title = text(p, 22, COL.gold, true)
   p.title:SetPoint("TOPLEFT", 0, -30)
   p.sub = text(p, 12, COL.muted)
@@ -372,10 +389,20 @@ local function buildRaid(p)
     if not raid then show("raids") return end
     local edit = C.CanEdit(C.me)
     self.edit:SetShown(edit)
+    self.record:SetShown(edit)
     self.auto:SetShown(edit)
     self.clear:SetShown(edit)
     self.title:SetText(raid.title)
-    self.sub:SetText(fmtTime(raid.time) .. "   |cffe3b558" .. relTime(raid.time) .. "|r   " .. #raid.teams .. " x " .. raid.size .. " players")
+    local attText = ""
+    if C.HasAttendance(raid) then
+      local here, placed, extra = 0, 0, 0
+      for _, team in ipairs(raid.teams) do
+        for _, name in ipairs(team) do placed = placed + 1; if raid.att[name] then here = here + 1 end end
+      end
+      for name in pairs(raid.att) do if not C.TeamOf(raid, name) then extra = extra + 1 end end
+      attText = "      |cff3ecf8eAttendance: " .. here .. " of " .. placed .. " placed players present|r" .. (extra > 0 and (", " .. extra .. " extra") or "")
+    end
+    self.sub:SetText(fmtTime(raid.time) .. "   |cffe3b558" .. relTime(raid.time) .. "|r   " .. #raid.teams .. " x " .. raid.size .. " players" .. attText)
     local mine = raid.signups[C.me]
     for _, b in ipairs(self.sign) do
       local on = mine and mine.c == b.code
@@ -390,6 +417,13 @@ local function buildRaid(p)
       if C.ROLES[s.c] and not C.TeamOf(raid, name) then
         avail[#avail + 1] = { name = name, code = s.c }
         if s.c ~= "A" and s.c ~= "E" then n = n + 1 end
+      end
+    end
+    -- in the raid group but never signed up: list them so they can be placed
+    if raid.att then
+      for name in pairs(raid.att) do
+        local s = raid.signups[name]
+        if not (s and C.ROLES[s.c]) and not C.TeamOf(raid, name) then avail[#avail + 1] = { name = name } end
       end
     end
     sortPlayers(avail)
@@ -505,6 +539,11 @@ local function buildEdit(p)
     show("raids")
   end)
   p.del:SetPoint("TOPLEFT", CW - 110, -280)
+  p.resetAtt = button(p, "Reset attendance", 130, 28, function()
+    local raid = p.raidId and C.db.raids[p.raidId]
+    if raid then C.ClearAttendance(raid); p.err:SetText("Attendance for this raid was reset.") end
+  end)
+  p.resetAtt:SetPoint("TOPLEFT", CW - 250, -280)
 
   function p:Refresh()
     if not C.CanEdit(C.me) then show("raids") return end
@@ -526,6 +565,7 @@ local function buildEdit(p)
     self.del.armed = false
     self.del.label:SetText("Delete raid")
     self.del:SetShown(raid ~= nil)
+    self.resetAtt:SetShown(raid ~= nil and C.HasAttendance(raid))
   end
 end
 
@@ -655,6 +695,118 @@ local function buildRoster(p)
     table.sort(items, function(a, b) if a.i ~= b.i then return a.i > b.i end return a.name < b.name end)
     self.list:SetItems(items)
     self.sub:SetText(#items .. " members use the addon   |   " .. C.rosterOnline .. " of " .. C.rosterCount .. " guild members online")
+  end
+end
+
+-- attendance ---------------------------------------------------------------------
+local ATT_COLS = 6
+local ATT_COL = { P = COL.good, N = { 0.94, 0.36, 0.36, 1 }, A = { 0.45, 0.48, 0.55, 1 } }
+
+local function buildAttendance(p)
+  p.title = text(p, 24, COL.gold, true)
+  p.title:SetPoint("TOPLEFT", 0, 0)
+  p.title:SetText("Attendance")
+  p.sub = text(p, 12, COL.muted)
+  p.sub:SetPoint("TOPLEFT", 0, -30)
+  p.sub:SetWidth(CW)
+  p.sub:SetWordWrap(true)
+  local head = panel(p, CW, 34)
+  head:SetPoint("TOPLEFT", 0, -70)
+  local hl = text(head, 11, COL.muted)
+  hl:SetPoint("LEFT", 52, 0)
+  hl:SetText("PLAYER")
+  local hr = text(head, 11, COL.muted)
+  hr:SetPoint("RIGHT", -14, 0)
+  hr:SetJustifyH("RIGHT")
+  hr:SetText("RATE")
+  p.heads = {}
+  for i = 1, ATT_COLS do
+    local h = text(head, 10, COL.muted)
+    h:SetPoint("CENTER", head, "LEFT", 290 + (i - 1) * 58, 0)
+    h:SetJustifyH("CENTER")
+    h:SetWordWrap(true)
+    h:SetWidth(56)
+    p.heads[i] = h
+  end
+  p.list = list(p, CW, 416, 26, function(row)
+    local hlt = tex(row, "HIGHLIGHT", { 1, 1, 1 }, 0.05)
+    hlt:SetAllPoints()
+    local line = tex(row, "ARTWORK", COL.line, 0.6)
+    line:SetPoint("BOTTOMLEFT")
+    line:SetPoint("BOTTOMRIGHT")
+    line:SetHeight(1)
+    row.icon = row:CreateTexture(nil, "ARTWORK")
+    row.icon:SetSize(18, 18)
+    row.icon:SetPoint("LEFT", 26, 0)
+    row.name = text(row, 13, COL.text)
+    row.name:SetPoint("LEFT", 52, 0)
+    row.name:SetWidth(200)
+    row.marks = {}
+    for i = 1, ATT_COLS do
+      local m = row:CreateTexture(nil, "ARTWORK")
+      m:SetSize(12, 12)
+      m:SetPoint("CENTER", row, "LEFT", 290 + (i - 1) * 58, 0)
+      row.marks[i] = m
+    end
+    row.rate = text(row, 13, COL.text)
+    row.rate:SetPoint("RIGHT", -14, 0)
+    row.rate:SetJustifyH("RIGHT")
+  end, function(row, item)
+    row.name:SetText(item.name)
+    row.name:SetTextColor(classColor(item.name))
+    setClassIcon(row.icon, item.name)
+    for i = 1, ATT_COLS do
+      local c = ATT_COL[item.marks[i] or ""]
+      if c then row.marks[i]:SetColorTexture(c[1], c[2], c[3], 1) else row.marks[i]:SetColorTexture(1, 1, 1, 0.06) end
+      row.marks[i]:SetShown(item.cols >= i)
+    end
+    local c = item.rate >= 0.8 and COL.good or item.rate >= 0.5 and COL.warn or ATT_COL.N
+    row.rate:SetText(string.format("%d%%   |cff8a93a8%d / %d|r", math.floor(item.rate * 100 + 0.5), item.present, item.counted))
+    row.rate:SetTextColor(c[1], c[2], c[3])
+  end)
+  p.list:SetPoint("TOPLEFT", 0, -106)
+
+  function p:Refresh()
+    local raids = {}
+    for _, raid in pairs(C.db.raids) do
+      if C.HasAttendance(raid) then raids[#raids + 1] = raid end
+    end
+    table.sort(raids, function(a, b) return a.time < b.time end)
+    local shown = {}
+    for i = math.max(1, #raids - ATT_COLS + 1), #raids do shown[#shown + 1] = raids[i] end
+    for i = 1, ATT_COLS do
+      local raid = shown[i]
+      self.heads[i]:SetText(raid and (date("%d %b", raid.time) .. "\n" .. string.sub(raid.title, 1, 9)) or "")
+    end
+    local people = {}
+    for _, raid in ipairs(raids) do
+      local seen = {}
+      for name in pairs(raid.att) do seen[name] = true end
+      for _, team in ipairs(raid.teams) do for _, name in ipairs(team) do seen[name] = true end end
+      for name in pairs(seen) do
+        local it = people[name]
+        if not it then it = { name = name, present = 0, counted = 0, marks = {}, cols = #shown }; people[name] = it end
+        it.counted = it.counted + 1
+        if raid.att[name] then it.present = it.present + 1 end
+      end
+    end
+    local items = {}
+    for name, it in pairs(people) do
+      for i, raid in ipairs(shown) do it.marks[i] = C.AttStatus(raid, name) end
+      it.rate = it.counted > 0 and it.present / it.counted or 0
+      items[#items + 1] = it
+    end
+    table.sort(items, function(a, b)
+      if a.rate ~= b.rate then return a.rate > b.rate end
+      if a.counted ~= b.counted then return a.counted > b.counted end
+      return a.name < b.name
+    end)
+    self.list:SetItems(items)
+    if #raids == 0 then
+      self.sub:SetText("No attendance recorded yet. During a raid, a leader in the group records it automatically, or presses Record attendance on the raid page.")
+    else
+      self.sub:SetText("Who really showed up, from " .. #raids .. " raid(s).  |cff3ecf8eGreen|r = present   |cffef5b5bRed|r = placed in a team but not there   |cff8a93a8Grey|r = signed absent.  Rate = raids attended out of raids they were expected at.")
+    end
   end
 end
 
@@ -845,6 +997,7 @@ local function build()
   local nav = {
     { "raids", "Raids", "Interface\\Icons\\INV_Misc_Head_Dragon_01" },
     { "roster", "Roster", "Interface\\Icons\\INV_Misc_GroupNeedMore" },
+    { "attendance", "Attendance", "Interface\\Icons\\INV_Misc_Note_01" },
     { "leaders", "Raid leaders", "Interface\\Icons\\INV_Crown_01" },
   }
   for i, def in ipairs(nav) do
@@ -880,7 +1033,7 @@ local function build()
   UI.meRole:SetPoint("BOTTOMLEFT", 14, 13)
 
   -- pages
-  local builders = { raids = buildRaids, raid = buildRaid, edit = buildEdit, import = buildImport, roster = buildRoster, leaders = buildLeaders }
+  local builders = { raids = buildRaids, raid = buildRaid, edit = buildEdit, import = buildImport, roster = buildRoster, attendance = buildAttendance, leaders = buildLeaders }
   for key, fn in pairs(builders) do
     local p = CreateFrame("Frame", nil, frame)
     p:SetPoint("TOPLEFT", SIDE + PAD, -(HEADER + PAD))

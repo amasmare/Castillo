@@ -2,7 +2,7 @@
 ## Title: Castillo Guild Hall
 ## Notes: Guild raid planner: sign-ups, team building, one-click invites and a gear roster, synced live between guild members. Type /castillo.
 ## Author: Eng Ruthless
-## Version: 0.5.0
+## Version: 0.6.0
 ## X-License: MIT
 ## IconTexture: Interface\Icons\INV_Banner_03
 ## SavedVariables: CastilloDB
