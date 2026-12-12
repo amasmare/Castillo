@@ -1,0 +1,12 @@
+## Interface: 16001, 120100
+## Title: Castillo Guild Hall
+## Notes: Guild raid planner: sign-ups, team building, one-click invites and a gear roster, synced live between guild members. Type /castillo.
+## Author: Eng Ruthless
+## Version: 0.5.0
+## X-License: MIT
+## IconTexture: Interface\Icons\INV_Banner_03
+## SavedVariables: CastilloDB
+
+SiteData.lua
+Core.lua
+UI.lua
